@@ -9,12 +9,15 @@ const NUM_INTEGRATIONS_ACQ = 10;                // integration length is set by 
 const NUM_INTEGRATIONS_TRACK = 1;
 const FREQ_RANGE = 5e3;                         // Hz
 const FREQ_STEP = 250;                          // Hz
-const PEAK_RATIO_THRESHOLD = 1.3;
+const PEAK_RATIO_THRESHOLD = 1.2;
 
 // graphing preferences
 let IQ_BUF_LEN = 200;                          // how many IQ points to buffer per channel
-let IQ_CONSTELLATION_POINTS = 10;              // how many points get accumulated per constellation draw
+let IQ_CONSTELLATION_POINTS = 2;              // how many points get accumulated per constellation draw
 let CONSTELLATION_R = 15;
+
+const CHUNK_SIZE = 2400;
+let RATE = 20;                                // chunks/s
 
 // generate PRN codes
 const generate_codes = () => {
@@ -104,6 +107,11 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
+let closed_loop_track = true;
+let gain_P = 0.001;
+let gain_I = 0.0002;
+
+
 const process_samples = ([I,Q]) => {
 
     for(const channel of channels) {
@@ -112,9 +120,12 @@ const process_samples = ([I,Q]) => {
 
             if(!channel.IQ) {
                 channel.IQ = [];
+                channel.IQ_last = [];
                 channel.integrating_I = [];
                 channel.integrating_Q = [];      
-                channel.error = [];          
+                channel.error = [];      
+                channel.discrim_out = [];    
+                channel.fll_int_last = 0;
             }
 
             // carrier removal
@@ -156,12 +167,39 @@ const process_samples = ([I,Q]) => {
 
             if(channel.iq_updated) {
 
-                const [I,Q] = channel.IQ;
-                const err = I*Q;
+                if(channel.IQ_last.length == 2) {         
 
+                    let [I2, Q2] = channel.IQ;
+                    let [I1, Q1] = channel.IQ_last;
+     
+                    const cross = (I1*Q2 - I2*Q1);
+                    const dot = I1*I2 + Q1*Q2;
 
+                    const discrim = Math.atan2(cross, dot) / (NUM_INTEGRATIONS_TRACK*CHUNK_SIZE/SAMPLE_RATE);
+                    const int_out = discrim + channel.fll_int_last;
+                    channel.fll_int_last = int_out;                    
 
-                channel.error.push(I*Q);
+                    channel.dom.discrim_plotter.add_data(discrim);
+            
+                    // JANK
+                    // average discriminator for debugging
+                    /*if(!channel.tmp) 
+                        channel.tmp = new Array(20);
+                    channel.tmp.push(discrim);
+                    channel.tmp.shift();
+                    console.log(channel.tmp.reduce((a,c)=>a+c,0)/20);*/
+                    // JANK
+
+                    const loopfilter_out = gain_P*discrim + gain_I*int_out;
+
+                    if(closed_loop_track)
+                        channel.freq_shift = -loopfilter_out; // need to flip sign to achieve negative feedback
+                    
+                    channel.dom.nco_plotter.add_data(loopfilter_out);
+                
+                }
+
+                channel.IQ_last = channel.IQ;
 
             }
 
@@ -287,13 +325,13 @@ const init_displays = () => {
         channel.dom.tracking_stats = div.querySelector(".tracking-stats");
         channel.dom.code_delay = div.querySelector(".code-delay");
         channel.dom.freq_shift = div.querySelector(".freq-shift");
-        channel.dom.iq_plot = div.querySelector(".iq-plot");
-        channel.dom.iq_plot_ctx = channel.dom.iq_plot.getContext("2d");
+
+        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 100, ["#ff0000", "#0000ff"]);
+        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 100, ["#00ff00"]);
+        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 100, ["#00ff00"], true);
+
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
         channel.dom.iq_constellation_plot_ctx = channel.dom.iq_constellation_plot.getContext("2d");
-        channel.dom.error_plot = div.querySelector(".error-plot");
-        channel.dom.error_plot_ctx = channel.dom.error_plot.getContext("2d");
-
         channel.dom.search_progress = div.querySelector(".search-progress");
         channel.dom.num_integrations = div.querySelector(".num-integrations");
 
@@ -354,38 +392,145 @@ const plot_correls = channel => {
 
 };  
 
-const plot_waveforms = (canvas, ctx, series) => {
+// unlock_zero: follow the data instead of fixing y=0 at the middle
+const make_plotter = (canvas, num_datapoints, colors, unlock_zero) => {
 
-    let max = 0;
-    for(const {data} of series) {
-        for(const y of data) {
-            max = Math.max(max, Math.abs(y));
-        }
+    const ctx = canvas.getContext("2d");
+
+    const num_series = colors.length;
+    const series = new Array(num_series);
+    for(let i = 0; i < num_series; i++) {
+        series[i] = new Array(num_datapoints).fill(0);
     }
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return {
+        add_data: (...points) => {
+            if(points.length != num_series) {
+                throw new Error(`Expected ${num_series} datapoints, got ${points.length}`);
+            }
+            for(let i = 0; i < points.length; i++) {
+                series[i].push(points[i]);
+                series[i].shift();
+            }
+        },
+        plot: () => {
 
-    // draw zero level
-    ctx.beginPath();
-    ctx.strokeStyle = "rgba(0, 0, 0, 25%)";
-    ctx.moveTo(0, canvas.height/2); 
-    ctx.lineTo(canvas.width, canvas.height/2);
-    ctx.stroke();
+            // autoscale y-axis
+            let upper = -Infinity;
+            let lower = Infinity;
+            for(const data of series) {
+                for(const y of data) {
+                    upper = Math.max(upper, y);
+                    lower = Math.min(lower, y);
+                }
+            }
 
-    for(const {data, color} of series) {
-        ctx.strokeStyle = color;
-        ctx.beginPath();
-        for(let i = 0; i < data.length; i++) {
-            const value = data[i];
-            const x = i/data.length * (canvas.width-20) + 10;
-            const y = value/max * (canvas.height/2-10) + canvas.height/2;
-            if(i == 0)
-                ctx.moveTo(x, y);
-            else
-                ctx.lineTo(x, y);
+            if(upper == lower) {
+                upper = upper + 1;
+                lower = lower - 1;
+            }
+
+            const max = Math.max(Math.abs(upper), Math.abs(lower));
+
+            const value_to_y = value => {
+                if(unlock_zero) {
+                    return canvas.height/2 - (value-lower)/(upper-lower) * (canvas.height/2 - 10);
+                } else {
+                    return canvas.height/2 - value/max * (canvas.height/2-10);
+                }
+            };
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // tick selection logic: we want tick increment to be a sensible value (e.g. 1, 5, 10, etc.)
+            // but, we also don't want the spacing to be too dense or too sparse
+            // the solution is try various scales and pick the 'best' one
+            let tick_step = null;
+            if(unlock_zero) {
+
+            } else {
+
+                const max_pow10 = 10**Math.ceil(Math.log10(max));
+                let best_tick_step_score = Infinity;
+                for(const increment of [0.01, 0.02, 0.05, 0.1, 0.2, 0.5]) {
+                    const step = increment*max_pow10;
+                    const y_size = step/max * canvas.height/2;
+                    const num_ticks = canvas.height / y_size;
+                    const score = Math.abs(num_ticks - 6); // try to divide y axis into about 8 ticks 
+                    if(score < best_tick_step_score) {
+                        tick_step = step;
+                        best_tick_step_score = score;
+                    }
+                }
+
+                if(!tick_step) {
+                    throw new Error("stop");
+                }
+
+                ctx.strokeStyle = "rgba(0, 0, 0, 10%)";
+                let tick_y = 0;
+                while(true) {
+                    tick_y += tick_step;
+                    const screenY1 = value_to_y(tick_y), screenY2 = value_to_y(-tick_y);
+                    if(screenY1 < 0) {
+                        break;
+                    } 
+                    ctx.beginPath();
+                    ctx.moveTo(0, screenY1);
+                    ctx.lineTo(canvas.width, screenY1);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(0, screenY2);
+                    ctx.lineTo(canvas.width, screenY2);
+                    ctx.stroke();
+                }
+
+                // draw zero level
+                ctx.beginPath();
+                ctx.strokeStyle = "rgba(0, 0, 0, 25%)";
+                ctx.moveTo(0, canvas.height/2); 
+                ctx.lineTo(canvas.width, canvas.height/2);
+                ctx.stroke();
+
+            }
+        
+            // draw series traces
+            for(let i = 0; i < series.length; i++) {
+                const data = series[i];
+                ctx.strokeStyle = colors[i];
+                ctx.beginPath();
+                for(let i = 0; i < data.length; i++) {
+                    const value = data[i];
+                    const x = i/data.length * canvas.width;
+                    const y = value_to_y(value);
+                    if(i == 0)
+                        ctx.moveTo(x, y);
+                    else
+                        ctx.lineTo(x, y);
+                }
+                ctx.stroke();   
+            }
+
+            // draw ticks
+            if(unlock_zero) {
+                
+            } else {
+                ctx.font = "12px monospace";
+                ctx.fillStyle = "rgba(0, 0, 0, 50%)";
+                tick_y = 0;
+                while(true) {
+                    tick_y += tick_step;
+                    const screenY1 = value_to_y(tick_y), screenY2 = value_to_y(-tick_y);
+                    if(screenY1 < 0) {
+                        break;
+                    } 
+                    ctx.fillText(tick_y, 2, screenY1 - 2);
+                    ctx.fillText(-tick_y, 2, screenY2 - 2);
+                }
+            }
+
         }
-        ctx.stroke();   
-    }
+    };
 
 };
 
@@ -437,33 +582,24 @@ const update_displays = () => {
             // if new iq points are available...
             if(channel.iq_updated) {
                 
-                // update the waveform buffer
-                if(!channel.dom.iq_buf) {
-                    channel.dom.iq_buf = [];
-                }
-                channel.dom.iq_buf.push(channel.IQ);
-                if(channel.dom.iq_buf.length > IQ_BUF_LEN) {
-                    channel.dom.iq_buf.shift();
-                }
+                // update the plotter
+                channel.dom.iq_plotter.add_data(...channel.IQ);
 
                 // update the constellation buffer
                 if(!channel.dom.iq_points_buf) {
                     channel.dom.iq_points_buf = [];
                 }
                 channel.dom.iq_points_buf.push(channel.IQ);
-                if(channel.dom.iq_points_buf.length > IQ_CONSTELLATION_POINTS) {
+                if(channel.dom.iq_points_buf.length == IQ_CONSTELLATION_POINTS) {
                     plot_iq_constellation(channel);
                     channel.dom.iq_points_buf = [];
                 }
 
-                plot_waveforms(channel.dom.iq_plot, channel.dom.iq_plot_ctx, [
-                    {data: channel.dom.iq_buf.map(([I,_])=>I), color: "#ff0000"},
-                    {data: channel.dom.iq_buf.map(([_,Q])=>Q), color: "#0000ff"}
-                ]);
+                channel.dom.iq_plotter.plot();
                 channel.dom.iq_plot_stale = false;
-                
-                plot_waveforms(channel.dom.error_plot, channel.dom.error_plot_ctx, [{data: channel.error, color: "#00ff00"}]);
-            
+                channel.dom.discrim_plotter.plot();
+                channel.dom.nco_plotter.plot();
+
             }
 
         } else {
@@ -503,7 +639,7 @@ const tick = () => {
             if(data) {
                 process_samples(data);
                 update_displays();
-                setTimeout(tick, 1000 / 5);
+                setTimeout(tick, 1000/RATE);
             }
         });
 };

@@ -24,7 +24,7 @@ app.get("/samples", async (req, res) => {
         dataFile = await fs.open(process.argv[2]);
     }
 
-    const {bytesRead} = await dataFile.read(buf, 0, null, num_read == 0 ? 0 : -1);
+    const {bytesRead} = await dataFile.read(buf);
     if(bytesRead == 0) {
         res.json(null);
         return;
