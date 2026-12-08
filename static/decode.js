@@ -94,8 +94,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        //search_cooldown: NUM_INTEGRATIONS_ACQ*i
-        search_cooldown: 1e10
+        search_cooldown: prn == 15 ? 10 : 1e10
     });
     i++;
 }
@@ -109,7 +108,7 @@ const log_event = str => {
 
 let closed_loop_track = true;
 let gain_P = 0.01;
-let gain_I = 0.0003;
+let gain_I = 0.0002;
 
 
 const process_samples = ([I,Q]) => {
@@ -342,9 +341,9 @@ const init_displays = () => {
         channel.dom.code_delay = div.querySelector(".code-delay");
         channel.dom.freq_shift = div.querySelector(".freq-shift");
 
-        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 200, ["#ff0000", "#0000ff"]);
-        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, ["#00ff00"]);
-        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, ["#00ff00"]);
+        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 200, [{color: "#ff0000", name: "I"}, {color: "#0000ff", name: "Q"}]);
+        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, [{color: "#00ff00", name: "discriminator (averaged)"}]);
+        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, [{color: "#00ff00", name: "VCO phase step"}], true);
 
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
         channel.dom.iq_constellation_plot_ctx = channel.dom.iq_constellation_plot.getContext("2d");
@@ -407,148 +406,6 @@ const plot_correls = channel => {
     ctx.stroke();
 
 };  
-
-// unlock_zero: follow the data instead of fixing y=0 at the middle
-const make_plotter = (canvas, num_datapoints, colors, unlock_zero) => {
-
-    const ctx = canvas.getContext("2d");
-
-    const num_series = colors.length;
-    const series = new Array(num_series);
-    for(let i = 0; i < num_series; i++) {
-        series[i] = new Array(num_datapoints).fill(0);
-    }
-
-    return {
-        add_data: (...points) => {
-            if(points.length != num_series) {
-                throw new Error(`Expected ${num_series} datapoints, got ${points.length}`);
-            }
-            for(let i = 0; i < points.length; i++) {
-                series[i].push(points[i]);
-                series[i].shift();
-            }
-        },
-        plot: () => {
-
-            // autoscale y-axis
-            let upper = -Infinity;
-            let lower = Infinity;
-            for(const data of series) {
-                for(const y of data) {
-                    upper = Math.max(upper, y);
-                    lower = Math.min(lower, y);
-                }
-            }
-
-            if(upper == lower) {
-                upper = upper + 1;
-                lower = lower - 1;
-            }
-
-            const max = Math.max(Math.abs(upper), Math.abs(lower));
-
-            const value_to_y = value => {
-                if(unlock_zero) {
-                    return canvas.height/2 - (value-lower)/(upper-lower) * (canvas.height/2 - 10);
-                } else {
-                    return canvas.height/2 - value/max * (canvas.height/2-10);
-                }
-            };
-
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-            // tick selection logic: we want tick increment to be a sensible value (e.g. 1, 5, 10, etc.)
-            // but, we also don't want the spacing to be too dense or too sparse
-            // the solution is try various scales and pick the 'best' one
-            let tick_step = null;
-            if(unlock_zero) {
-
-            } else {
-
-                const max_pow10 = 10**Math.ceil(Math.log10(max));
-                let best_tick_step_score = Infinity;
-                for(const increment of [0.01, 0.02, 0.05, 0.1, 0.2, 0.5]) {
-                    const step = increment*max_pow10;
-                    const y_size = step/max * canvas.height/2;
-                    const num_ticks = canvas.height / y_size;
-                    const score = Math.abs(num_ticks - 6); // try to divide y axis into about 8 ticks 
-                    if(score < best_tick_step_score) {
-                        tick_step = step;
-                        best_tick_step_score = score;
-                    }
-                }
-
-                if(!tick_step) {
-                    throw new Error("stop");
-                }
-
-                ctx.strokeStyle = "rgba(0, 0, 0, 10%)";
-                let tick_y = 0;
-                while(true) {
-                    tick_y += tick_step;
-                    const screenY1 = value_to_y(tick_y), screenY2 = value_to_y(-tick_y);
-                    if(screenY1 < 0) {
-                        break;
-                    } 
-                    ctx.beginPath();
-                    ctx.moveTo(0, screenY1);
-                    ctx.lineTo(canvas.width, screenY1);
-                    ctx.stroke();
-                    ctx.beginPath();
-                    ctx.moveTo(0, screenY2);
-                    ctx.lineTo(canvas.width, screenY2);
-                    ctx.stroke();
-                }
-
-                // draw zero level
-                ctx.beginPath();
-                ctx.strokeStyle = "rgba(0, 0, 0, 25%)";
-                ctx.moveTo(0, canvas.height/2); 
-                ctx.lineTo(canvas.width, canvas.height/2);
-                ctx.stroke();
-
-            }
-        
-            // draw series traces
-            for(let i = 0; i < series.length; i++) {
-                const data = series[i];
-                ctx.strokeStyle = colors[i];
-                ctx.beginPath();
-                for(let i = 0; i < data.length; i++) {
-                    const value = data[i];
-                    const x = i/data.length * canvas.width;
-                    const y = value_to_y(value);
-                    if(i == 0)
-                        ctx.moveTo(x, y);
-                    else
-                        ctx.lineTo(x, y);
-                }
-                ctx.stroke();   
-            }
-
-            // draw ticks
-            if(unlock_zero) {
-                
-            } else {
-                ctx.font = "12px monospace";
-                ctx.fillStyle = "rgba(0, 0, 0, 50%)";
-                tick_y = 0;
-                while(true) {
-                    tick_y += tick_step;
-                    const screenY1 = value_to_y(tick_y), screenY2 = value_to_y(-tick_y);
-                    if(screenY1 < 0) {
-                        break;
-                    } 
-                    ctx.fillText(tick_y, 2, screenY1 - 2);
-                    ctx.fillText(-tick_y, 2, screenY2 - 2);
-                }
-            }
-
-        }
-    };
-
-};
 
 const plot_iq_constellation = channel => {
 
