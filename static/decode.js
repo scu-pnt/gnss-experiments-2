@@ -108,8 +108,8 @@ const log_event = str => {
 };
 
 let closed_loop_track = true;
-let gain_P = 0.001;
-let gain_I = 0.0002;
+let gain_P = 0.01;
+let gain_I = 0.0003;
 
 
 const process_samples = ([I,Q]) => {
@@ -126,13 +126,19 @@ const process_samples = ([I,Q]) => {
                 channel.error = [];      
                 channel.discrim_out = [];    
                 channel.fll_int_last = 0;
+                
+                channel.phase_accum = 0;
+                channel.phase_step = channel.freq_shift*2*Math.PI; // radians/s
             }
 
             // carrier removal
             const I_freq_shifted = new Float32Array(I.length);
             const Q_freq_shifted = new Float32Array(I.length);
             for(let i = 0; i < I.length; i++) {
-                const [nco_i, nco_q] = nco(i+num_samples, channel.freq_shift);
+                const nco_i = Math.cos(channel.phase_accum);
+                const nco_q = Math.sin(channel.phase_accum);
+                channel.phase_accum += channel.phase_step/SAMPLE_RATE;
+                //const [nco_i, nco_q] = nco(i+num_samples, channel.freq_shift);
                 [I_shifted, Q_shifted] = cmul(I[i], Q[i], nco_i, nco_q);
                 I_freq_shifted[i] = I_shifted;
                 Q_freq_shifted[i] = Q_shifted;
@@ -175,27 +181,37 @@ const process_samples = ([I,Q]) => {
                     const cross = (I1*Q2 - I2*Q1);
                     const dot = I1*I2 + Q1*Q2;
 
-                    const discrim = Math.atan2(cross, dot) / (NUM_INTEGRATIONS_TRACK*CHUNK_SIZE/SAMPLE_RATE);
+                    let discrim = Math.atan2(cross, dot);
+
+                    // if the discriminator angle is closer to pi than to 0, there was likely a bit transition
+                    if(Math.abs(discrim) > Math.PI/2) {
+                        const sgn = Math.sign(discrim);
+                        discrim = -discrim + sgn*Math.PI;
+                    }
+
+                    // account for sample rate; convert discrim to radian/s
+                    discrim *= SAMPLE_RATE/(NUM_INTEGRATIONS_TRACK*CHUNK_SIZE);
+
                     const int_out = discrim + channel.fll_int_last;
                     channel.fll_int_last = int_out;                    
 
-                    channel.dom.discrim_plotter.add_data(discrim);
+                    //channel.dom.discrim_plotter.add_data(discrim);
             
                     // JANK
                     // average discriminator for debugging
-                    /*if(!channel.tmp) 
+                    if(!channel.tmp) 
                         channel.tmp = new Array(20);
                     channel.tmp.push(discrim);
                     channel.tmp.shift();
-                    console.log(channel.tmp.reduce((a,c)=>a+c,0)/20);*/
+                    channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/20);
                     // JANK
 
                     const loopfilter_out = gain_P*discrim + gain_I*int_out;
 
                     if(closed_loop_track)
-                        channel.freq_shift = -loopfilter_out; // need to flip sign to achieve negative feedback
+                        channel.phase_step -= loopfilter_out; // need to flip sign to achieve negative feedback
                     
-                    channel.dom.nco_plotter.add_data(loopfilter_out);
+                    channel.dom.nco_plotter.add_data(channel.phase_step);
                 
                 }
 
@@ -326,9 +342,9 @@ const init_displays = () => {
         channel.dom.code_delay = div.querySelector(".code-delay");
         channel.dom.freq_shift = div.querySelector(".freq-shift");
 
-        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 100, ["#ff0000", "#0000ff"]);
-        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 100, ["#00ff00"]);
-        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 100, ["#00ff00"], true);
+        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 200, ["#ff0000", "#0000ff"]);
+        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, ["#00ff00"]);
+        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, ["#00ff00"]);
 
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
         channel.dom.iq_constellation_plot_ctx = channel.dom.iq_constellation_plot.getContext("2d");
