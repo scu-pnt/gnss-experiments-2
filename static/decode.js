@@ -509,7 +509,7 @@ const update_displays = () => {
             channel.dom.freq_shift.textContent = channel.freq_shift;
 
             if(channel.dom.correls_plot_stale) {
-                plot_correls(channel);
+                plot_correls_heatmap(channel);
                 channel.dom.correls_plot_stale = false;
             }
 
