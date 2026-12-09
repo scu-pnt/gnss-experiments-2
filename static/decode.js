@@ -189,32 +189,33 @@ const process_samples = ([I,Q]) => {
                     const dot = I1*I2 + Q1*Q2;
 
                     let discrim = Math.atan2(cross, dot);
-                    if(Math.abs(discrim) > Math.PI/2) {
-                        const sgn = Math.sign(discrim);
-                        discrim = -discrim + sgn*Math.PI;
+
+                    // if a bitflip happened, dont use this discriminator reading
+                    if(Math.abs(discrim) < Math.PI/2) {
+
+                        discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
+
+                        const int_out = discrim + channel.fll_int_last;
+                        channel.fll_int_last = int_out;                    
+
+                        // JANK
+                        // average discriminator for debugging
+                        if(!channel.tmp) 
+                            channel.tmp = new Array(1);
+                        channel.tmp.push(discrim);
+                        channel.tmp.shift();
+                        channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/20);
+                        // JANK
+
+                        const loopfilter_out = gain_P*discrim + gain_I*int_out;
+
+                        if(closed_loop_track)
+                            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+                        
+                        channel.dom.nco_plotter.add_data(channel.carrier_freq);
+                    
                     }
 
-                    discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
-
-                    const int_out = discrim + channel.fll_int_last;
-                    channel.fll_int_last = int_out;                    
-
-                    // JANK
-                    // average discriminator for debugging
-                    if(!channel.tmp) 
-                        channel.tmp = new Array(1);
-                    channel.tmp.push(discrim);
-                    channel.tmp.shift();
-                    channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/20);
-                    // JANK
-
-                    const loopfilter_out = gain_P*discrim + gain_I*int_out;
-
-                    if(closed_loop_track)
-                        channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
-                    
-                    channel.dom.nco_plotter.add_data(channel.carrier_freq);
-                
                 }
 
                 channel.IQ_last = channel.IQ;
