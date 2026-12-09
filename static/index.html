@@ -18,18 +18,23 @@
                 <p><b>Status:</b> <span class="status"></span><br></p>
                 <p class="search-cooldown" style="display: none"><b>Cooldown:</b> <span class="cooldown"></span></p>
 
-                <p class="tracking-stats" style="display: none">
-                    <b>Code delay:</b> <span class="code-delay"></span> chips<br>
-                    <b>Carrier shift:</b> <span class="freq-shift"></span> Hz<br>
+                <div class="tracking-stats" style="display: none">
+                    <p>
+                        <b>Doppler frequency:</b> <span class="tracking-doppler-shift"></span> Hz<br>
+                    </p>
                     <canvas class="iq-plot" width="600" height="200"></canvas>
                     <canvas class="iq-constellation" width="200" height="200"></canvas>
                     <canvas class="discrim-plot" width="600" height="200"></canvas>
                     <canvas class="error-plot" width="600" height="200"></canvas>
-                </p>
+                </div>
                 
                 <p class="search-progress" style="display: none"><b>Integrating:</b> <span class="num-integrations"></span></p>
                 <div class="search-results" style="display: none">
-                    <p><b>Peak ratio:</b> <span class="peak-ratio"></span></p>
+                    <p>
+                        <b>Peak ratio:</b> <span class="peak-ratio"></span><br>
+                        <b>Code delay:</b> <span class="code-delay"></span> chips<br>
+                        <b>Carrier shift:</b> <span class="freq-shift"></span> Hz<br>
+                    </p>
                     <canvas class="correls-plot" width="600" height="100"></canvas>
                     <canvas class="correls-plot-raw" style="display: none"></canvas>
                 </div>

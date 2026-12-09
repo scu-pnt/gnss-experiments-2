@@ -67,19 +67,8 @@ const generate_codes = () => {
 
 const codes = generate_codes();
 
-// resample code w/ zero-order hold
-// sample_i is in samples; code_delay is in chips
-// result is rescaled to -1..1
-const sample_code = (prn, sample_i, code_delay) => codes[prn][Math.floor(sample_i/SAMPLE_RATE*CHIP_RATE + code_delay) % PRN_PERIOD] * 2 - 1;
-
 // complex multiplication
 const cmul = (I1, Q1, I2, Q2) => [I1*I2-Q1*Q2, I1*Q2 + I2*Q1];
-
-// complex sinusoid generation
-const nco = (sample_i, freq) => {
-    const x = 2*Math.PI*freq*sample_i/SAMPLE_RATE;
-    return [Math.cos(x), Math.sin(x)];
-};
 
 // receiver state
 const channels = [];
@@ -107,9 +96,8 @@ const log_event = str => {
 };
 
 let closed_loop_track = true;
-let gain_P = 0.01;
-let gain_I = 0.0002;
-
+let gain_P = 0.005;
+let gain_I = 0.00003;
 
 const process_samples = ([I,Q]) => {
 
@@ -118,43 +106,63 @@ const process_samples = ([I,Q]) => {
         if(channel.state == CHANNEL_STATE.TRACKING) {
 
             if(!channel.IQ) {
+
+                channel.I_sum = 0;
+                channel.Q_sum = 0;
+
                 channel.IQ = [];
                 channel.IQ_last = [];
                 channel.integrating_I = [];
-                channel.integrating_Q = [];      
-                channel.error = [];      
-                channel.discrim_out = [];    
+                channel.integrating_Q = [];       
                 channel.fll_int_last = 0;
                 
-                channel.phase_accum = 0;
-                channel.phase_step = channel.freq_shift*2*Math.PI; // radians/s
+                channel.carrier_phase = 0;
+                channel.carrier_freq = channel.freq_shift;
+
+                channel.code_phase = channel.code_delay;
+                channel.code_freq = CHIP_RATE;
+
             }
 
             // carrier removal
             const I_freq_shifted = new Float32Array(I.length);
             const Q_freq_shifted = new Float32Array(I.length);
             for(let i = 0; i < I.length; i++) {
-                const nco_i = Math.cos(channel.phase_accum);
-                const nco_q = Math.sin(channel.phase_accum);
-                channel.phase_accum += channel.phase_step/SAMPLE_RATE;
-                //const [nco_i, nco_q] = nco(i+num_samples, channel.freq_shift);
+                
+                // mix 
+                const nco_i = Math.cos(channel.carrier_phase);
+                const nco_q = Math.sin(channel.carrier_phase);
                 [I_shifted, Q_shifted] = cmul(I[i], Q[i], nco_i, nco_q);
                 I_freq_shifted[i] = I_shifted;
                 Q_freq_shifted[i] = Q_shifted;
+
+                // accumulate phase
+                channel.carrier_phase += 2*Math.PI*channel.carrier_freq/SAMPLE_RATE;
+
             }
 
-            // correlate
-            let correl_sum_I = 0;
-            let correl_sum_Q = 0;
             for(let i = 0; i < I.length; i++) {
-                const code = sample_code(channel.prn_num, i+num_samples, channel.code_delay);
-                correl_sum_I += code * I_freq_shifted[i];
-                correl_sum_Q += code * Q_freq_shifted[i];
+                
+                // correlate
+                const code_value = codes[channel.prn_num][Math.floor(channel.code_phase)] * 2 - 1;
+                channel.I_sum += code_value * I_freq_shifted[i];
+                channel.Q_sum += code_value * Q_freq_shifted[i];
+
+                // accumulate phase; if we cross a code period boundary, save the results of this coherent integration and move to the next
+                let next_code_phase = channel.code_phase + channel.code_freq / SAMPLE_RATE;
+                if(next_code_phase > PRN_PERIOD) {
+                    channel.code_phase = next_code_phase % PRN_PERIOD;
+                    channel.integrating_I.push(channel.I_sum);
+                    channel.integrating_Q.push(channel.Q_sum);
+                    channel.I_sum = 0;
+                    channel.Q_sum = 0;
+                } else {
+                    channel.code_phase = next_code_phase;
+                }
+
             }
 
             // I&D: when integration buffer is full, take average and add new IQ point
-            channel.integrating_I.push(correl_sum_I);
-            channel.integrating_Q.push(correl_sum_Q);
             if(channel.integrating_I.length == NUM_INTEGRATIONS_TRACK) {
 
                 let integrated_I = 0, integrated_Q = 0;
@@ -181,25 +189,20 @@ const process_samples = ([I,Q]) => {
                     const dot = I1*I2 + Q1*Q2;
 
                     let discrim = Math.atan2(cross, dot);
-
-                    // if the discriminator angle is closer to pi than to 0, there was likely a bit transition
                     if(Math.abs(discrim) > Math.PI/2) {
                         const sgn = Math.sign(discrim);
                         discrim = -discrim + sgn*Math.PI;
                     }
 
-                    // account for sample rate; convert discrim to radian/s
-                    discrim *= SAMPLE_RATE/(NUM_INTEGRATIONS_TRACK*CHUNK_SIZE);
+                    discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
 
                     const int_out = discrim + channel.fll_int_last;
                     channel.fll_int_last = int_out;                    
 
-                    //channel.dom.discrim_plotter.add_data(discrim);
-            
                     // JANK
                     // average discriminator for debugging
                     if(!channel.tmp) 
-                        channel.tmp = new Array(20);
+                        channel.tmp = new Array(1);
                     channel.tmp.push(discrim);
                     channel.tmp.shift();
                     channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/20);
@@ -208,9 +211,9 @@ const process_samples = ([I,Q]) => {
                     const loopfilter_out = gain_P*discrim + gain_I*int_out;
 
                     if(closed_loop_track)
-                        channel.phase_step -= loopfilter_out; // need to flip sign to achieve negative feedback
+                        channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
                     
-                    channel.dom.nco_plotter.add_data(channel.phase_step);
+                    channel.dom.nco_plotter.add_data(channel.carrier_freq);
                 
                 }
 
@@ -232,7 +235,9 @@ const process_samples = ([I,Q]) => {
                 // frequency shift the signal
                 const I_freq_shifted = new Float32Array(I.length);
                 for(let i = 0; i < I.length; i++) {
-                    const [nco_i, nco_q] = nco(i+num_samples, freq_shift);
+                    const t = (i+num_samples)/SAMPLE_RATE;
+                    const nco_i = Math.cos(2*Math.PI*freq_shift*t);
+                    const nco_q = Math.sin(2*Math.PI*freq_shift*t);
                     [I_shifted, _] = cmul(I[i], Q[i], nco_i, nco_q);
                     I_freq_shifted[i] = I_shifted;
                 }
@@ -246,7 +251,8 @@ const process_samples = ([I,Q]) => {
 
                     let correl_sum = 0;
                     for(let i = 0; i < I.length; i++) {
-                        correl_sum += sample_code(channel.prn_num, i+num_samples, code_delay) * I_freq_shifted[i];
+                        const code_value = codes[channel.prn_num][Math.floor((i+num_samples)/SAMPLE_RATE*CHIP_RATE + code_delay) % PRN_PERIOD]*2-1;
+                        correl_sum += code_value * I_freq_shifted[i];
                     }
                     channel.correls[f_bin][code_delay] += Math.abs(correl_sum);
 
@@ -334,24 +340,32 @@ const init_displays = () => {
 
         channel.dom.status = div.querySelector(".status");
 
+        // cooldown
         channel.dom.search_cooldown = div.querySelector(".search-cooldown");
         channel.dom.cooldown = div.querySelector(".cooldown");
 
+        // tracking stats
         channel.dom.tracking_stats = div.querySelector(".tracking-stats");
-        channel.dom.code_delay = div.querySelector(".code-delay");
-        channel.dom.freq_shift = div.querySelector(".freq-shift");
+        channel.dom.tracking_doppler_freq = div.querySelector(".tracking-doppler-shift");
 
+        // plotters
         channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 200, [{color: "#ff0000", name: "I"}, {color: "#0000ff", name: "Q"}]);
-        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, [{color: "#00ff00", name: "discriminator (averaged)"}]);
-        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, [{color: "#00ff00", name: "VCO phase step"}], true);
+        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, [{color: "#0062ff", name: "Error signal"}]);
+        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, [{color: "#0062ff", name: "Doppler shift (Hz)"}], true);
 
+        // IQ constellation plot
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
         channel.dom.iq_constellation_plot_ctx = channel.dom.iq_constellation_plot.getContext("2d");
+        
+        // search progress
         channel.dom.search_progress = div.querySelector(".search-progress");
         channel.dom.num_integrations = div.querySelector(".num-integrations");
 
+        // search results
         channel.dom.search_results = div.querySelector(".search-results");
         channel.dom.peak_ratio = div.querySelector(".peak-ratio");
+        channel.dom.code_delay = div.querySelector(".code-delay");
+        channel.dom.freq_shift = div.querySelector(".freq-shift");
         channel.dom.correls_plot = div.querySelector(".correls-plot");
         channel.dom.correls_plot_ctx = channel.dom.correls_plot.getContext("2d");
         channel.dom.correls_plot_raw = div.querySelector(".correls-plot-raw");
@@ -449,14 +463,15 @@ const update_displays = () => {
         if(channel.state == CHANNEL_STATE.TRACKING) {
             
             channel.dom.tracking_stats.style.display = "";
-            channel.dom.code_delay.textContent = channel.code_delay;
-            channel.dom.freq_shift.textContent = channel.freq_shift;
 
             // if new iq points are available...
             if(channel.iq_updated) {
                 
                 // update the plotter
                 channel.dom.iq_plotter.add_data(...channel.IQ);
+
+                // update the tracking variables
+                channel.dom.tracking_doppler_freq.textContent = channel.carrier_freq.toFixed(1);
 
                 // update the constellation buffer
                 if(!channel.dom.iq_points_buf) {
@@ -468,8 +483,8 @@ const update_displays = () => {
                     channel.dom.iq_points_buf = [];
                 }
 
-                channel.dom.iq_plotter.plot();
                 channel.dom.iq_plot_stale = false;
+                channel.dom.iq_plotter.plot();
                 channel.dom.discrim_plotter.plot();
                 channel.dom.nco_plotter.plot();
 
@@ -489,6 +504,8 @@ const update_displays = () => {
             channel.dom.search_results.style.display = "";
             channel.dom.search_progress.style.display = "none";
             channel.dom.peak_ratio.textContent = Number(channel.peak_ratio).toPrecision(3);
+            channel.dom.code_delay.textContent = channel.code_delay;
+            channel.dom.freq_shift.textContent = channel.freq_shift;
 
             if(channel.dom.correls_plot_stale) {
                 plot_correls(channel);
