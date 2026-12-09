@@ -96,8 +96,8 @@ const log_event = str => {
 };
 
 let closed_loop_track = true;
-let gain_P = 0.005;
-let gain_I = 0.00003;
+let gain_P = 0.01;
+let gain_I = 0.0003;
 
 const process_samples = ([I,Q]) => {
 
@@ -520,6 +520,7 @@ const update_displays = () => {
     document.getElementById("sample-rate").textContent = (SAMPLE_RATE/1e6).toPrecision(3);
     document.getElementById("acquisition-settings").textContent = `${NUM_INTEGRATIONS_ACQ} integration(s); frequency range = \xB1${FREQ_RANGE} Hz, step = ${FREQ_STEP} Hz; peak ratio threshold = ${PEAK_RATIO_THRESHOLD}`;
     document.getElementById("num-samples").textContent = num_samples;
+    document.getElementById("real-time").textContent = (num_samples / SAMPLE_RATE).toFixed(2);
 
 };
 
