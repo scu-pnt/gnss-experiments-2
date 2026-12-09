@@ -377,7 +377,7 @@ const init_displays = () => {
     }
 };
 
-const plot_correls = channel => {
+const plot_correls_heatmap = channel => {
 
     const raw_canvas = channel.dom.correls_plot_raw;
     const raw_ctx = channel.dom.correls_plot_raw_ctx;  
