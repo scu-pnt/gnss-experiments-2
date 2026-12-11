@@ -83,7 +83,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        search_cooldown: prn == 15 ? 10 : 1e10
+        search_cooldown: prn*15
     });
     i++;
 }
@@ -446,6 +446,81 @@ const plot_iq_constellation = channel => {
 
 };
 
+const plot_correls_3D = (canvas, correls) => {
+    
+    const ctx = canvas.getContext("2d");
+
+    const SIZE = 400;
+    const YBASE = -50;
+
+    const azimuth = 60/180*Math.PI;
+    const declination = 30/180*Math.PI;
+    //const azimuth = document.getElementById("azimuth").value;
+    //const declination = document.getElementById("declination").value;
+
+    const sin_phi = Math.sin(azimuth);
+    const cos_phi = Math.cos(azimuth);
+    const sin_theta = Math.sin(declination);
+    const cos_theta = Math.cos(declination);
+    const project = (x,y,z) => {
+        const plane_x = -sin_phi * x + cos_phi * y;
+        const plane_y = -cos_phi * sin_theta * x + -sin_phi * sin_theta * y + cos_theta * z;
+        return [canvas.width/2 + plane_x, canvas.height/2 - plane_y];
+    };
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // find minimum
+    let min = Infinity;
+    for(let i = 0; i < correls.length; i++) {
+        for(let j = 0; j < correls[i].length; j++) {
+            min = Math.min(min, correls[i][j]);
+        }
+    }
+
+    /*
+    let avg = 0;
+    for(let i = 0; i < 10; i++) {
+        avg += correls[Math.floor(Math.random()*correls.length)][Math.floor(Math.random()*correls[0].length)];
+    }
+    avg /= 10;*/
+
+    const [start, end, direction] = azimuth > Math.PI ? [correls[0].length-1, -1, -1] : [0, correls[0].length, 1]; 
+    for(let delay_bin = start; delay_bin != end; delay_bin += direction) {
+        ctx.beginPath();
+        for(let f_bin = 0; f_bin < correls.length; f_bin++) {
+
+            const value = correls[f_bin][delay_bin];
+
+            const x = (f_bin/correls.length - 0.5) * SIZE;
+            const y = (delay_bin/correls[f_bin].length - 0.5) * SIZE;
+            const z = (value-min)*10 + YBASE;
+  
+            //const [r,g,b] = colormap((value/avg)**2*0.1, VIRIDIS);
+            //ctx.fillStyle = `rgb(${r*256},${g*256},${b*256})`;
+            
+            if(f_bin == 0) {
+                ctx.moveTo(...project(x, y, YBASE));
+            } 
+            
+            ctx.lineTo(...project(x,y,z));
+
+            if(f_bin == correls.length - 1) {
+                ctx.lineTo(...project(x, y, YBASE));
+            }
+
+        }
+
+        ctx.closePath();
+        ctx.strokeStyle = "rgba(0, 0, 0, 50%)";
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.stroke();
+    }
+
+};
+
 const update_displays = () => {
 
     for(const channel of channels) {
@@ -509,7 +584,8 @@ const update_displays = () => {
             channel.dom.freq_shift.textContent = channel.freq_shift;
 
             if(channel.dom.correls_plot_stale) {
-                plot_correls_heatmap(channel);
+                //plot_correls_heatmap(channel);
+                plot_correls_3D(channel.dom.correls_plot, channel.correls);
                 channel.dom.correls_plot_stale = false;
             }
 
