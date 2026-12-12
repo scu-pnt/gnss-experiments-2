@@ -10,7 +10,7 @@ const make_plotter = (canvas, num_datapoints, series, unlock_zero) => {
     }
 
     const Y_MARGIN_TOP = 10;
-    const Y_MARGIN_BOTTOM = 40;
+    const Y_MARGIN_BOTTOM = 30;
     const TARGET_STEP_SIZE = 50;
 
     return {
@@ -28,6 +28,10 @@ const make_plotter = (canvas, num_datapoints, series, unlock_zero) => {
             }
         },
         plot: () => {
+
+            if(!canvas.checkVisibility()) {
+                return;
+            }
 
             // find highest and lowest datapoint
             let upper = -Infinity;

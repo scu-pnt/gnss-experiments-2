@@ -5,38 +5,63 @@
         <link rel="stylesheet" href="main.css">
     </head>
     <body>
-        <h2>Receiver Properties</h2>
-        <p>
-            <b>Data properties:</b> sample rate = <span id="sample-rate">0</span> MS/s; <span id="num-samples">0</span> samples processed (<span id="real-time">0</span> s)<br>
-            <b>Acquisition settings:</b> <span id="acquisition-settings"></span><br>
-        </p>
-        <h2>Channels</h2>
-        <div id="channels-list">
-            <div id="channel-template" style="display: none">
-                
-                <h3>GPS <span class="prn-num"></span></h3>
-                <p><b>Status:</b> <span class="status"></span><br></p>
-                <p class="search-cooldown" style="display: none"><b>Cooldown:</b> <span class="cooldown"></span></p>
+        <div id="viewport">
 
-                <div class="tracking-stats" style="display: none">
-                    <p>
-                        <b>Doppler frequency:</b> <span class="tracking-doppler-shift"></span> Hz<br>
-                    </p>
-                    <canvas class="iq-plot" width="600" height="200"></canvas>
-                    <canvas class="iq-constellation" width="200" height="200"></canvas>
-                    <canvas class="discrim-plot" width="600" height="200"></canvas>
-                    <canvas class="error-plot" width="600" height="200"></canvas>
+            <div id="receiver-pane" class="pane" style="display: none">
+                <h2>Offline GPS Decode</h2>
+                <p>
+                    <b>Data properties:</b> sample rate = <span id="sample-rate">0</span> MS/s; <span id="num-samples">0</span> samples processed (<span id="real-time">0</span> s)<br>
+                    <b>Acquisition settings:</b> <span id="acquisition-settings"></span><br>
+                </p>
+            </div>
+
+            <div id="channels-pane" class="pane">
+
+                <div id="channels-list">
+                    <table id="channels-table">
+                        <tr>
+                            <th>Channel</th>
+                            <th>Status</th>
+                        </tr>
+                        <tr id="channel-entry-template" style="display: none">
+                            <td><a href="#" class="channel-name"></a></td>
+                            <td class="channel-status"></td>
+                        </tr>
+                    </table>
                 </div>
-                
-                <p class="search-progress" style="display: none"><b>Integrating:</b> <span class="num-integrations"></span></p>
-                <div class="search-results" style="display: none">
-                    <p>
-                        <b>Peak ratio:</b> <span class="peak-ratio"></span><br>
-                        <b>Code delay:</b> <span class="code-delay"></span> chips<br>
-                        <b>Carrier shift:</b> <span class="freq-shift"></span> Hz<br>
-                    </p>
-                    <canvas class="correls-plot" width="600" height="400"></canvas>
-                    <canvas class="correls-plot-raw" style="display: none"></canvas>
+
+                <div id="channel-view">
+
+                    <div id="channel-template" style="display: none">
+                        
+                        <h1>GPS <span class="prn-num"></span></h1>
+                        <p><b>Status:</b> <span class="status"></span><br></p>
+                        <p class="search-progress" style="display: none"><b>Integrating:</b> <span class="num-integrations"></span></p>
+                        <p class="search-cooldown" style="display: none"><b>Cooldown:</b> <span class="cooldown"></span></p>
+
+                        <div class="tracking-stats" style="display: none">
+                            <h2>Tracking</h2>
+                            <p>
+                                <b>Doppler frequency:</b> <span class="tracking-doppler-shift"></span> Hz<br>
+                            </p>
+                            <canvas class="iq-plot" width="400" height="200"></canvas>
+                            <canvas class="iq-constellation" width="200" height="200"></canvas>
+                            <canvas class="error-plot" width="600" height="200"></canvas>
+                            <canvas class="discrim-plot" width="600" height="200"></canvas>
+                        </div>
+                        
+                        <div class="search-results" style="display: none">
+                            <h2>Acquisition Results</h2>
+                            <p>
+                                <b>Peak ratio:</b> <span class="peak-ratio"></span><br>
+                                <b>Code delay:</b> <span class="code-delay"></span> chips<br>
+                                <b>Carrier shift:</b> <span class="freq-shift"></span> Hz<br>
+                            </p>
+                            <canvas class="correls-plot" width="600" height="400"></canvas>
+                            <canvas class="correls-plot-raw" style="display: none"></canvas>
+                        </div>
+
+                    </div>
                 </div>
 
             </div>

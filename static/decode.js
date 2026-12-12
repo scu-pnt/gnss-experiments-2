@@ -83,7 +83,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        search_cooldown: prn*15
+        search_cooldown: prn == 17 ? 10 : 1e9
     });
     i++;
 }
@@ -95,7 +95,10 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
-let closed_loop_track = true;
+const TRACK_PLL = "PLL", TRACK_FLL = "FLL";
+
+let loop_closed = true;
+let tracking_type = TRACK_FLL;
 let gain_P = 0.01;
 let gain_I = 0.0003;
 
@@ -111,11 +114,11 @@ const process_samples = ([I,Q]) => {
                 channel.Q_sum = 0;
 
                 channel.IQ = [];
-                channel.IQ_last = [];
+                channel.IQ_last = null;
                 channel.integrating_I = [];
                 channel.integrating_Q = [];       
                 channel.fll_int_last = 0;
-                
+
                 channel.carrier_phase = 0;
                 channel.carrier_freq = channel.freq_shift;
 
@@ -180,7 +183,7 @@ const process_samples = ([I,Q]) => {
 
             if(channel.iq_updated) {
 
-                if(channel.IQ_last.length == 2) {         
+                if(channel.IQ_last) {         
 
                     let [I2, Q2] = channel.IQ;
                     let [I1, Q1] = channel.IQ_last;
@@ -188,32 +191,40 @@ const process_samples = ([I,Q]) => {
                     const cross = (I1*Q2 - I2*Q1);
                     const dot = I1*I2 + Q1*Q2;
 
+                    // calculate the angle between two successive samples
                     let discrim = Math.atan2(cross, dot);
 
-                    // if a bitflip happened, dont use this discriminator reading
-                    if(Math.abs(discrim) < Math.PI/2) {
-
-                        discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
-
-                        const int_out = discrim + channel.fll_int_last;
-                        channel.fll_int_last = int_out;                    
-
-                        // JANK
-                        // average discriminator for debugging
-                        if(!channel.tmp) 
-                            channel.tmp = new Array(1);
-                        channel.tmp.push(discrim);
-                        channel.tmp.shift();
-                        channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/20);
-                        // JANK
-
-                        const loopfilter_out = gain_P*discrim + gain_I*int_out;
-
-                        if(closed_loop_track)
-                            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+                    if(tracking_type == TRACK_FLL) {
                         
-                        channel.dom.nco_plotter.add_data(channel.carrier_freq);
-                    
+                        // don't use the data if a bitflip occurred
+                        if(Math.abs(discrim) < Math.PI/2) {
+
+                            discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
+
+                            // integrate
+                            const int_out = discrim + channel.fll_int_last;
+                            channel.fll_int_last = int_out;                    
+
+                            const loopfilter_out = gain_P*discrim + gain_I*int_out;
+
+                            if(loop_closed)
+                                channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+                        
+                            channel.dom.discrim_plotter.add_data(discrim);
+                            channel.dom.nco_plotter.add_data(channel.carrier_freq);
+
+                        }
+
+                    } else if(tracking_type == TRACK_PLL) {
+
+                        // calculate the sample angle itself
+                        const angle = Math.atan(Q2/I2);
+                        
+                        const loopfilter_out = gain_P*angle + gain_I*discrim;
+
+                        if(loop_closed)
+                            channel.carrier_freq -= loopfilter_out;
+
                     }
 
                 }
@@ -325,16 +336,36 @@ const process_samples = ([I,Q]) => {
 
 };
 
-const channel_list = document.getElementById("channels-list");
+const channels_table = document.getElementById("channels-table");
+const channel_view = document.getElementById("channel-view");
 const channel_template = document.getElementById("channel-template");
+const row_template = document.getElementById("channel-entry-template");
+
+let current_channel_display = null;
 
 const init_displays = () => {
     for(const channel of channels) {
 
         channel.dom = {};
 
+        // make list entry
+        const row = row_template.cloneNode(true);
+        row.style.display = "";
+        channels_table.append(row);
+
+        channel.dom.row_name = row.querySelector(".channel-name");
+        channel.dom.row_name.textContent = `PRN ${channel.prn_num}`;
+        channel.dom.row_name.addEventListener("click", () => {
+            if(current_channel_display) {
+                current_channel_display.style.display = "none";
+            }
+            current_channel_display = div;
+            div.style.display = "";
+        });
+        channel.dom.row_status = row.querySelector(".channel-status");
+
+        // make channel view
         const div = channel_template.cloneNode(true);
-        div.style.display = "";
         channel.dom.div = div;
 
         div.querySelector(".prn-num").textContent = channel.prn_num;
@@ -372,7 +403,7 @@ const init_displays = () => {
         channel.dom.correls_plot_raw = div.querySelector(".correls-plot-raw");
         channel.dom.correls_plot_raw_ctx = channel.dom.correls_plot_raw.getContext("2d");
 
-        channel_list.append(div);
+        channel_view.append(div);
 
     }
 };
@@ -479,13 +510,6 @@ const plot_correls_3D = (canvas, correls) => {
         }
     }
 
-    /*
-    let avg = 0;
-    for(let i = 0; i < 10; i++) {
-        avg += correls[Math.floor(Math.random()*correls.length)][Math.floor(Math.random()*correls[0].length)];
-    }
-    avg /= 10;*/
-
     const [start, end, direction] = azimuth > Math.PI ? [correls[0].length-1, -1, -1] : [0, correls[0].length, 1]; 
     for(let delay_bin = start; delay_bin != end; delay_bin += direction) {
         ctx.beginPath();
@@ -524,9 +548,10 @@ const plot_correls_3D = (canvas, correls) => {
 const update_displays = () => {
 
     for(const channel of channels) {
-        
+
         channel.dom.status.textContent = channel.state;
-        
+        channel.dom.row_status.textContent = channel.state;
+
         // show cooldown only when waiting
         if(channel.state == CHANNEL_STATE.NOT_FOUND) {
             channel.dom.search_cooldown.style.display = "";
