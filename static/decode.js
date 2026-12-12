@@ -16,8 +16,7 @@ let IQ_BUF_LEN = 200;                          // how many IQ points to buffer p
 let IQ_CONSTELLATION_POINTS = 2;              // how many points get accumulated per constellation draw
 let CONSTELLATION_R = 15;
 
-const CHUNK_SIZE = 2400;
-let RATE = 20;                                // chunks/s
+let RATE = 20;                                // steps per second
 
 // generate PRN codes
 const generate_codes = () => {
@@ -122,7 +121,7 @@ const on_iq_point = channel => {
 
             const loopfilter_out = gain_P*discrim + gain_I*int_out;
 
-            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+            //channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
         
             channel.dom.discrim_plotter.add_data(discrim);
             channel.dom.nco_plotter.add_data(channel.carrier_freq);
@@ -173,35 +172,26 @@ const process_samples = ([I,Q]) => {
 
             }
 
-            // remove carrier
-            const I_freq_shifted = new Float32Array(I.length);
-            const Q_freq_shifted = new Float32Array(I.length);
             for(let i = 0; i < I.length; i++) {
                 
                 // mix 
                 const nco_i = Math.cos(channel.carrier_phase);
                 const nco_q = Math.sin(channel.carrier_phase);
-                [I_shifted, Q_shifted] = cmul(I[i], Q[i], nco_i, nco_q);
-                I_freq_shifted[i] = I_shifted;
-                Q_freq_shifted[i] = Q_shifted;
+                [I_mixed, Q_mixed] = cmul(I[i], Q[i], nco_i, nco_q);
 
-                // accumulate carrier phase
+                // step carrier phase
                 channel.carrier_phase += 2*Math.PI*channel.carrier_freq/SAMPLE_RATE;
 
-            }
-
-            for(let i = 0; i < I.length; i++) {
-                
                 // correlate and accumulate
                 const code_value = codes[channel.prn_num][Math.floor(channel.code_phase)] * 2 - 1;
-                channel.I_sum += code_value * I_freq_shifted[i];
-                channel.Q_sum += code_value * Q_freq_shifted[i];
+                channel.I_sum += code_value * I_mixed;
+                channel.Q_sum += code_value * Q_mixed;
 
                 // step code phase
-                let next_code_phase = channel.code_phase + channel.code_freq / SAMPLE_RATE;
-                if(next_code_phase > PRN_PERIOD) {
+                channel.code_phase += channel.code_freq / SAMPLE_RATE;
+                if(channel.code_phase >= PRN_PERIOD) {
 
-                    channel.code_phase = next_code_phase % PRN_PERIOD;
+                    channel.code_phase = channel.code_phase - PRN_PERIOD;
 
                     // if we crossed a period boundary, decrement the counter for periods to integrate
                     channel.periods_summed++;
@@ -214,8 +204,6 @@ const process_samples = ([I,Q]) => {
                         channel.periods_summed = 0;
                     }
 
-                } else {
-                    channel.code_phase = next_code_phase;
                 }
 
             }
