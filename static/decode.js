@@ -97,10 +97,48 @@ const log_event = str => {
 
 const TRACK_PLL = "PLL", TRACK_FLL = "FLL";
 
-let loop_closed = true;
-let tracking_type = TRACK_FLL;
 let gain_P = 0.01;
 let gain_I = 0.0003;
+
+// handle new I/Q point for channel
+const on_iq_point = channel => {
+    
+    if(channel.IQ_last) {         
+
+        let [I2, Q2] = channel.IQ;
+        let [I1, Q1] = channel.IQ_last;
+        const cross = (I1*Q2 - I2*Q1);
+        const dot = I1*I2 + Q1*Q2;
+        const angle = Math.atan2(cross, dot);
+
+        // don't use the data if a bitflip occurred
+        if(Math.abs(angle) < Math.PI/2) {
+
+            const discrim = angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
+
+            // integrate
+            const int_out = discrim + channel.fll_int_last;
+            channel.fll_int_last = int_out;                    
+
+            const loopfilter_out = gain_P*discrim + gain_I*int_out;
+
+            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+        
+            channel.dom.discrim_plotter.add_data(discrim);
+            channel.dom.nco_plotter.add_data(channel.carrier_freq);
+
+        }
+
+    }
+
+    channel.IQ_last = channel.IQ;
+
+    // --- plots stuff ---
+
+    channel.dom.iq_plotter.add_data(...channel.IQ);
+    channel.dom.iq_points_buf.push(channel.IQ);
+
+};
 
 const process_samples = ([I,Q]) => {
 
@@ -108,26 +146,34 @@ const process_samples = ([I,Q]) => {
 
         if(channel.state == CHANNEL_STATE.TRACKING) {
 
-            if(!channel.IQ) {
-
+            if(channel.reset_tracking) {
+            
+                // accumulator for correlator output
                 channel.I_sum = 0;
-                channel.Q_sum = 0;
+                channel.Q_sum = 0;     
+                channel.periods_summed = 0;
+                channel.periods_to_sum = NUM_INTEGRATIONS_TRACK;
 
+                // latest and previous IQ points
                 channel.IQ = [];
                 channel.IQ_last = null;
-                channel.integrating_I = [];
-                channel.integrating_Q = [];       
+                  
+                // FLL loop state
                 channel.fll_int_last = 0;
 
+                // tracking state
                 channel.carrier_phase = 0;
-                channel.carrier_freq = channel.freq_shift;
-
-                channel.code_phase = channel.code_delay;
+                channel.carrier_freq = channel.acq_freq_shift;
+                channel.code_phase = channel.acq_code_delay;
                 channel.code_freq = CHIP_RATE;
+
+                channel.dom.iq_points_buf = [];
+
+                channel.reset_tracking = false;
 
             }
 
-            // carrier removal
+            // remove carrier
             const I_freq_shifted = new Float32Array(I.length);
             const Q_freq_shifted = new Float32Array(I.length);
             for(let i = 0; i < I.length; i++) {
@@ -139,105 +185,47 @@ const process_samples = ([I,Q]) => {
                 I_freq_shifted[i] = I_shifted;
                 Q_freq_shifted[i] = Q_shifted;
 
-                // accumulate phase
+                // accumulate carrier phase
                 channel.carrier_phase += 2*Math.PI*channel.carrier_freq/SAMPLE_RATE;
 
             }
 
             for(let i = 0; i < I.length; i++) {
                 
-                // correlate
+                // correlate and accumulate
                 const code_value = codes[channel.prn_num][Math.floor(channel.code_phase)] * 2 - 1;
                 channel.I_sum += code_value * I_freq_shifted[i];
                 channel.Q_sum += code_value * Q_freq_shifted[i];
 
-                // accumulate phase; if we cross a code period boundary, save the results of this coherent integration and move to the next
+                // step code phase
                 let next_code_phase = channel.code_phase + channel.code_freq / SAMPLE_RATE;
                 if(next_code_phase > PRN_PERIOD) {
+
                     channel.code_phase = next_code_phase % PRN_PERIOD;
-                    channel.integrating_I.push(channel.I_sum);
-                    channel.integrating_Q.push(channel.Q_sum);
-                    channel.I_sum = 0;
-                    channel.Q_sum = 0;
+
+                    // if we crossed a period boundary, decrement the counter for periods to integrate
+                    channel.periods_summed++;
+
+                    if(channel.periods_summed == channel.periods_to_sum) {
+                        channel.IQ = [channel.I_sum / channel.periods_to_sum, channel.Q_sum / channel.periods_to_sum];
+                        on_iq_point(channel);
+                        channel.I_sum = 0;
+                        channel.Q_sum = 0;
+                        channel.periods_summed = 0;
+                    }
+
                 } else {
                     channel.code_phase = next_code_phase;
                 }
 
             }
 
-            // I&D: when integration buffer is full, take average and add new IQ point
-            if(channel.integrating_I.length == NUM_INTEGRATIONS_TRACK) {
-
-                let integrated_I = 0, integrated_Q = 0;
-                for(let i = 0; i < NUM_INTEGRATIONS_TRACK; i++) {
-                    integrated_I += channel.integrating_I[i];
-                    integrated_Q += channel.integrating_Q[i];
-                }
-                channel.integrating_I = [];
-                channel.integrating_Q = [];
-
-                channel.IQ = [integrated_I/NUM_INTEGRATIONS_TRACK, integrated_Q/NUM_INTEGRATIONS_TRACK];
-                channel.iq_updated = true;
-
-            }
-
-            if(channel.iq_updated) {
-
-                if(channel.IQ_last) {         
-
-                    let [I2, Q2] = channel.IQ;
-                    let [I1, Q1] = channel.IQ_last;
-     
-                    const cross = (I1*Q2 - I2*Q1);
-                    const dot = I1*I2 + Q1*Q2;
-
-                    // calculate the angle between two successive samples
-                    let discrim = Math.atan2(cross, dot);
-
-                    if(tracking_type == TRACK_FLL) {
-                        
-                        // don't use the data if a bitflip occurred
-                        if(Math.abs(discrim) < Math.PI/2) {
-
-                            discrim /= NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE; // convert to a frequency
-
-                            // integrate
-                            const int_out = discrim + channel.fll_int_last;
-                            channel.fll_int_last = int_out;                    
-
-                            const loopfilter_out = gain_P*discrim + gain_I*int_out;
-
-                            if(loop_closed)
-                                channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
-                        
-                            channel.dom.discrim_plotter.add_data(discrim);
-                            channel.dom.nco_plotter.add_data(channel.carrier_freq);
-
-                        }
-
-                    } else if(tracking_type == TRACK_PLL) {
-
-                        // calculate the sample angle itself
-                        const angle = Math.atan(Q2/I2);
-                        
-                        const loopfilter_out = gain_P*angle + gain_I*discrim;
-
-                        if(loop_closed)
-                            channel.carrier_freq -= loopfilter_out;
-
-                    }
-
-                }
-
-                channel.IQ_last = channel.IQ;
-
-            }
-
         } else if(channel.state == CHANNEL_STATE.SEARCHING) {
 
-            if(!channel.correls) {
+            if(channel.reset_acquisition) {
                 channel.correls = [];
                 channel.num_integrations = NUM_INTEGRATIONS_ACQ;
+                channel.reset_acquisition = false;
             } 
 
             // search over frequency range
@@ -307,8 +295,9 @@ const process_samples = ([I,Q]) => {
                 if(channel.peak_ratio > PEAK_RATIO_THRESHOLD) {
                     log_event(`acquired PRN ${channel.prn_num} at peak ratio ${channel.peak_ratio}`);
                     channel.state = CHANNEL_STATE.TRACKING;
-                    channel.freq_shift = -FREQ_RANGE + max1_f_bin*FREQ_STEP;
-                    channel.code_delay = max1_delay_bin;
+                    channel.reset_tracking = true;
+                    channel.acq_freq_shift = -FREQ_RANGE + max1_f_bin*FREQ_STEP;
+                    channel.acq_code_delay = max1_delay_bin;
                 } else {
                     channel.state = CHANNEL_STATE.NOT_FOUND;
                     channel.search_cooldown = NUM_INTEGRATIONS_ACQ * 40; // if nothing was found, don't search for another while
@@ -325,6 +314,7 @@ const process_samples = ([I,Q]) => {
             if(channel.search_cooldown <= 0) {
                 channel.correls = null;
                 channel.state = CHANNEL_STATE.SEARCHING;
+                channel.reset_acquisition = true;
             }
 
         }
@@ -561,35 +551,21 @@ const update_displays = () => {
         }
 
         // only show tracking stats when tracking loop is active
-        if(channel.state == CHANNEL_STATE.TRACKING) {
+        if(channel.state == CHANNEL_STATE.TRACKING && !channel.reset_tracking) {
             
             channel.dom.tracking_stats.style.display = "";
 
-            // if new iq points are available...
-            if(channel.iq_updated) {
-                
-                // update the plotter
-                channel.dom.iq_plotter.add_data(...channel.IQ);
+            // update the tracking variables
+            channel.dom.tracking_doppler_freq.textContent = channel.carrier_freq.toFixed(1);
 
-                // update the tracking variables
-                channel.dom.tracking_doppler_freq.textContent = channel.carrier_freq.toFixed(1);
-
-                // update the constellation buffer
-                if(!channel.dom.iq_points_buf) {
-                    channel.dom.iq_points_buf = [];
-                }
-                channel.dom.iq_points_buf.push(channel.IQ);
-                if(channel.dom.iq_points_buf.length == IQ_CONSTELLATION_POINTS) {
-                    plot_iq_constellation(channel);
-                    channel.dom.iq_points_buf = [];
-                }
-
-                channel.dom.iq_plot_stale = false;
-                channel.dom.iq_plotter.plot();
-                channel.dom.discrim_plotter.plot();
-                channel.dom.nco_plotter.plot();
-
+            if(channel.dom.iq_points_buf.length >= IQ_CONSTELLATION_POINTS) {
+                plot_iq_constellation(channel);
+                channel.dom.iq_points_buf = [];
             }
+
+            channel.dom.iq_plotter.plot();
+            channel.dom.discrim_plotter.plot();
+            channel.dom.nco_plotter.plot();
 
         } else {
             channel.dom.tracking_stats.style.display = "none";
@@ -605,8 +581,8 @@ const update_displays = () => {
             channel.dom.search_results.style.display = "";
             channel.dom.search_progress.style.display = "none";
             channel.dom.peak_ratio.textContent = Number(channel.peak_ratio).toPrecision(3);
-            channel.dom.code_delay.textContent = channel.code_delay;
-            channel.dom.freq_shift.textContent = channel.freq_shift;
+            channel.dom.code_delay.textContent = channel.acq_code_delay;
+            channel.dom.freq_shift.textContent = channel.acq_freq_shift;
 
             if(channel.dom.correls_plot_stale) {
                 //plot_correls_heatmap(channel);

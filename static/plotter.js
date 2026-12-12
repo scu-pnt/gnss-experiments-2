@@ -5,6 +5,7 @@ const make_plotter = (canvas, num_datapoints, series, unlock_zero) => {
 
     const num_series = series.length;
     const series_data = new Array(num_series);
+    let plots_stale = false;
     for(let i = 0; i < num_series; i++) {
         series_data[i] = new Array(num_datapoints).fill(0);
     }
@@ -26,10 +27,11 @@ const make_plotter = (canvas, num_datapoints, series, unlock_zero) => {
                 series_data[i].push(y);
                 series_data[i].shift();
             }
+            plots_stale = true;
         },
         plot: () => {
 
-            if(!canvas.checkVisibility()) {
+            if(!canvas.checkVisibility() || !plots_stale) {
                 return;
             }
 
