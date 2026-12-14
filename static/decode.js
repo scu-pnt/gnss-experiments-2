@@ -5,17 +5,14 @@ const DATA_RATE = 50;
 const PRN_PERIOD = 1023;
 
 // acquisition and tracking options
-const NUM_INTEGRATIONS_ACQ = 10;                // integration length is set by sample-server 
-const NUM_INTEGRATIONS_TRACK = 1;
+const NUM_INTEGRATIONS_ACQ = 5;                // # code periods; TODO decouple acq from chunk size
+const NUM_INTEGRATIONS_TRACK = 1;               // # code periods
 const FREQ_RANGE = 5e3;                         // Hz
 const FREQ_STEP = 250;                          // Hz
 const PEAK_RATIO_THRESHOLD = 1.2;
+const DLL_SPACING = 0.5;                        // chips
 
-// graphing preferences
-let IQ_BUF_LEN = 200;                          // how many IQ points to buffer per channel
-let IQ_CONSTELLATION_POINTS = 2;              // how many points get accumulated per constellation draw
-
-let RATE = 20;                                // steps per second
+let RATE = 20;                                  // steps per second
 
 // generate PRN codes
 const generate_codes = () => {
@@ -81,7 +78,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        search_cooldown: prn == 17 ? 10 : 1e9
+        search_cooldown: prn == 22 ? 10 : 1e9
     });
     i++;
 }
@@ -93,10 +90,8 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
-const TRACK_PLL = "PLL", TRACK_FLL = "FLL";
-
-let gain_P = 0.01;
-let gain_I = 0.0003;
+let gain_P = 0.02;
+let gain_I = 0.00003;
 
 // handle new I/Q point for channel
 const on_iq_point = channel => {
@@ -121,9 +116,8 @@ const on_iq_point = channel => {
             const loopfilter_out = gain_P*discrim + gain_I*int_out;
 
             channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
-        
-            channel.dom.discrim_plotter.add_data(discrim);
-            channel.dom.nco_plotter.add_data(channel.carrier_freq);
+
+            channel.dom.carrier_freq_plotter.add_data(channel.carrier_freq);
 
         }
 
@@ -134,6 +128,7 @@ const on_iq_point = channel => {
     // --- plots stuff ---
     channel.dom.iq_plotter.add_data(...channel.IQ);
     channel.dom.iq_plotter_2d.add_data(channel.IQ);
+    channel.dom.discrim_plotter.add_data(channel.pow_late - channel.pow_early);
 
 };
 
@@ -147,7 +142,11 @@ const process_samples = ([I,Q]) => {
             
                 // accumulator for correlator output
                 channel.I_sum = 0;
-                channel.Q_sum = 0;     
+                channel.Q_sum = 0;
+                channel.I_early_sum = 0;
+                channel.Q_early_sum = 0;
+                channel.I_late_sum = 0;
+                channel.Q_late_sum = 0;     
                 channel.periods_summed = 0;
                 channel.periods_to_sum = NUM_INTEGRATIONS_TRACK;
 
@@ -182,6 +181,12 @@ const process_samples = ([I,Q]) => {
                 const code_value = codes[channel.prn_num][Math.floor(channel.code_phase)] * 2 - 1;
                 channel.I_sum += code_value * I_mixed;
                 channel.Q_sum += code_value * Q_mixed;
+                const code_value_early = codes[channel.prn_num][Math.floor(channel.code_phase + DLL_SPACING) % 1023] * 2 - 1;
+                channel.I_early_sum += code_value_early * I_mixed;
+                channel.Q_early_sum += code_value_early * Q_mixed;
+                const code_value_late  = codes[channel.prn_num][Math.floor(channel.code_phase - DLL_SPACING + 1023) % 1023] * 2 - 1;
+                channel.I_late_sum += code_value_late * I_mixed;
+                channel.Q_late_sum += code_value_late * Q_mixed;
 
                 // step code phase
                 channel.code_phase += channel.code_freq / SAMPLE_RATE;
@@ -194,9 +199,15 @@ const process_samples = ([I,Q]) => {
 
                     if(channel.periods_summed == channel.periods_to_sum) {
                         channel.IQ = [channel.I_sum / channel.periods_to_sum, channel.Q_sum / channel.periods_to_sum];
+                        channel.pow_early = Math.sqrt((channel.I_early_sum/channel.periods_to_sum)**2 + (channel.Q_early_sum/channel.periods_to_sum)**2);
+                        channel.pow_late = Math.sqrt((channel.I_late_sum/channel.periods_to_sum)**2 + (channel.Q_late_sum/channel.periods_to_sum)**2);
                         on_iq_point(channel);
                         channel.I_sum = 0;
                         channel.Q_sum = 0;
+                        channel.I_early_sum = 0;
+                        channel.Q_early_sum = 0;
+                        channel.I_late_sum = 0;
+                        channel.Q_late_sum = 0;
                         channel.periods_summed = 0;
                     }
 
@@ -369,10 +380,10 @@ const init_displays = () => {
             series: [{color: "#0062ff", name: "Error signal"}],
             time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
         });
-        channel.dom.nco_plotter = make_plotter({
-            canvas: div.querySelector(".error-plot"), 
+        channel.dom.carrier_freq_plotter = make_plotter({
+            canvas: div.querySelector(".carrier-freq-plot"), 
             num_datapoints: 800,
-            series: [{color: "#0062ff", name: "Doppler shift (Hz)"}],
+            series: [{color: "#0062ff", name: "Carrier frequency shift (Hz)"}],
             time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD),
             unlock_zero: true
         });
@@ -540,7 +551,7 @@ const update_displays = () => {
 
             channel.dom.iq_plotter.plot();
             channel.dom.discrim_plotter.plot();
-            channel.dom.nco_plotter.plot();
+            channel.dom.carrier_freq_plotter.plot();
             channel.dom.iq_plotter_2d.plot();
 
         } else {
