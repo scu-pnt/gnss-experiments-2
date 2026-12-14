@@ -24,6 +24,7 @@ body {
 #channels-pane {
     display: flex;
     flex-direction: row;
+    gap: 1em;
 }
 
 #channels-list {

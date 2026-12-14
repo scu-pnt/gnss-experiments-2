@@ -14,7 +14,6 @@ const PEAK_RATIO_THRESHOLD = 1.2;
 // graphing preferences
 let IQ_BUF_LEN = 200;                          // how many IQ points to buffer per channel
 let IQ_CONSTELLATION_POINTS = 2;              // how many points get accumulated per constellation draw
-let CONSTELLATION_R = 15;
 
 let RATE = 20;                                // steps per second
 
@@ -121,7 +120,7 @@ const on_iq_point = channel => {
 
             const loopfilter_out = gain_P*discrim + gain_I*int_out;
 
-            //channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
+            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
         
             channel.dom.discrim_plotter.add_data(discrim);
             channel.dom.nco_plotter.add_data(channel.carrier_freq);
@@ -133,9 +132,8 @@ const on_iq_point = channel => {
     channel.IQ_last = channel.IQ;
 
     // --- plots stuff ---
-
     channel.dom.iq_plotter.add_data(...channel.IQ);
-    channel.dom.iq_points_buf.push(channel.IQ);
+    channel.dom.iq_plotter_2d.add_data(channel.IQ);
 
 };
 
@@ -165,8 +163,6 @@ const process_samples = ([I,Q]) => {
                 channel.carrier_freq = channel.acq_freq_shift;
                 channel.code_phase = channel.acq_code_delay;
                 channel.code_freq = CHIP_RATE;
-
-                channel.dom.iq_points_buf = [];
 
                 channel.reset_tracking = false;
 
@@ -322,6 +318,7 @@ const row_template = document.getElementById("channel-entry-template");
 let current_channel_display = null;
 
 const init_displays = () => {
+
     for(const channel of channels) {
 
         channel.dom = {};
@@ -359,9 +356,26 @@ const init_displays = () => {
         channel.dom.tracking_doppler_freq = div.querySelector(".tracking-doppler-shift");
 
         // plotters
-        channel.dom.iq_plotter = make_plotter(div.querySelector(".iq-plot"), 200, [{color: "#ff0000", name: "I"}, {color: "#0000ff", name: "Q"}]);
-        channel.dom.discrim_plotter = make_plotter(div.querySelector(".discrim-plot"), 800, [{color: "#0062ff", name: "Error signal"}]);
-        channel.dom.nco_plotter = make_plotter(div.querySelector(".error-plot"), 800, [{color: "#0062ff", name: "Doppler shift (Hz)"}], true);
+        channel.dom.iq_plotter = make_plotter({
+            canvas: div.querySelector(".iq-plot"),
+            num_datapoints: 200,
+            series: [{color: "#ff0000", name: "I"}, {color: "#0000ff", name: "Q"}],
+            time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
+        });
+        channel.dom.iq_plotter_2d = make_IQ_plotter(div.querySelector(".iq-constellation"), 20); 
+        channel.dom.discrim_plotter = make_plotter({
+            canvas: div.querySelector(".discrim-plot"),
+            num_datapoints: 800,
+            series: [{color: "#0062ff", name: "Error signal"}],
+            time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
+        });
+        channel.dom.nco_plotter = make_plotter({
+            canvas: div.querySelector(".error-plot"), 
+            num_datapoints: 800,
+            series: [{color: "#0062ff", name: "Doppler shift (Hz)"}],
+            time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD),
+            unlock_zero: true
+        });
 
         // IQ constellation plot
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
@@ -384,53 +398,16 @@ const init_displays = () => {
         channel_view.append(div);
 
     }
+
+    // make sure every canvas is sized correctly
+    document.querySelectorAll("canvas").forEach(canvas => {
+        canvas.style.width = `${canvas.width/window.devicePixelRatio}px`;
+        canvas.style.height = `${canvas.height/window.devicePixelRatio}px`;
+    });
+
 };
 
-const plot_correls_heatmap = channel => {
-
-    const raw_canvas = channel.dom.correls_plot_raw;
-    const raw_ctx = channel.dom.correls_plot_raw_ctx;  
-
-    const canvas = channel.dom.correls_plot;
-    const ctx = channel.dom.correls_plot_ctx;
-
-    raw_canvas.width = channel.correls[0].length;
-    raw_canvas.height = channel.correls.length; 
-    const imageData = raw_ctx.createImageData(raw_canvas.width, raw_canvas.height);
-    
-    // we scale the heatmap by picking some random datapoints, taking their average, and using that as a baseline
-    let avg = 0;
-    for(let i = 0; i < 10; i++) {
-        avg += channel.correls[Math.floor(Math.random()*channel.correls.length)][Math.floor(Math.random()*channel.correls[0].length)];
-    }
-    avg /= 10;
-
-    for(let f_bin = 0; f_bin < channel.correls.length; f_bin++) {
-        for(let delay_bin = 0; delay_bin < channel.correls[0].length; delay_bin++) {
-            const idx = (f_bin * channel.correls[0].length + delay_bin) * 4;
-            const value = channel.correls[f_bin][delay_bin];
-            const scaled = (value/avg)**2*0.1;
-            const [r,g,b] = colormap(scaled, MAGMA);
-            imageData.data[idx]   = r*255;
-            imageData.data[idx+1] = g*255;
-            imageData.data[idx+2] = b*255;
-            imageData.data[idx+3] = 255;
-        }
-    }
-
-    raw_ctx.putImageData(imageData, 0, 0);
-
-    // draw the bitmap to the output canvas
-    ctx.drawImage(raw_canvas, 0, 0, canvas.width, canvas.height);
-
-    // highlight peak
-    ctx.strokeStyle = 'rgba(255,0,0,50%)';
-    ctx.beginPath();
-    ctx.arc(canvas.width * channel.peak_delay_bin / channel.correls[0].length, canvas.height * channel.peak_f_bin / channel.correls.length, 15, 0, 2 * Math.PI);
-    ctx.stroke();
-
-};  
-
+/*
 const plot_iq_constellation = channel => {
 
     const canvas = channel.dom.iq_constellation_plot, ctx = channel.dom.iq_constellation_plot_ctx;
@@ -438,14 +415,28 @@ const plot_iq_constellation = channel => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // draw guide lines
-    ctx.beginPath();
-    ctx.moveTo(canvas.width/2, 0);
-    ctx.lineTo(canvas.width/2, canvas.height);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, canvas.height/2);
-    ctx.lineTo(canvas.width, canvas.height/2);
-    ctx.stroke();
+    ctx.strokeStyle = "rgba(0, 0, 0, 30%)";
+    const nticks = 2;
+    for(let i = 0; i < nticks; i++) {
+        const dx = i/nticks*canvas.width/2;
+        const dy = i/nticks*canvas.height/2;
+        ctx.beginPath();
+        ctx.moveTo(canvas.width/2 + dx, 0);
+        ctx.lineTo(canvas.width/2 + dx, canvas.height);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(canvas.width/2 - dx, 0);
+        ctx.lineTo(canvas.width/2 - dx, canvas.height);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, canvas.height/2 + dy);
+        ctx.lineTo(canvas.width, canvas.height/2 + dy);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, canvas.height/2 - dy);
+        ctx.lineTo(canvas.width, canvas.height/2 - dy);
+        ctx.stroke();
+    }
 
     for(const [I,Q] of channel.dom.iq_points_buf) {
         ctx.beginPath();
@@ -454,6 +445,7 @@ const plot_iq_constellation = channel => {
     }
 
 };
+*/
 
 const plot_correls_3D = (canvas, correls) => {
     
@@ -546,14 +538,10 @@ const update_displays = () => {
             // update the tracking variables
             channel.dom.tracking_doppler_freq.textContent = channel.carrier_freq.toFixed(1);
 
-            if(channel.dom.iq_points_buf.length >= IQ_CONSTELLATION_POINTS) {
-                plot_iq_constellation(channel);
-                channel.dom.iq_points_buf = [];
-            }
-
             channel.dom.iq_plotter.plot();
             channel.dom.discrim_plotter.plot();
             channel.dom.nco_plotter.plot();
+            channel.dom.iq_plotter_2d.plot();
 
         } else {
             channel.dom.tracking_stats.style.display = "none";
@@ -573,7 +561,6 @@ const update_displays = () => {
             channel.dom.freq_shift.textContent = channel.acq_freq_shift;
 
             if(channel.dom.correls_plot_stale) {
-                //plot_correls_heatmap(channel);
                 plot_correls_3D(channel.dom.correls_plot, channel.correls);
                 channel.dom.correls_plot_stale = false;
             }
