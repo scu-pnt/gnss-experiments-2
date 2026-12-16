@@ -78,7 +78,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        search_cooldown: prn == 22 ? 10 : 1e9
+        search_cooldown: prn == 17 ? 10 : 1e9
     });
     i++;
 }
@@ -90,45 +90,62 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
-let gain_P = 0.02;
-let gain_I = 0.00003;
+let gain_P = 0.01;
+let gain_I = 0.0003;
 
 // handle new I/Q point for channel
 const on_iq_point = channel => {
     
+    let samples_angle = null;
     if(channel.IQ_last) {         
 
         let [I2, Q2] = channel.IQ;
         let [I1, Q1] = channel.IQ_last;
         const cross = (I1*Q2 - I2*Q1);
         const dot = I1*I2 + Q1*Q2;
-        const angle = Math.atan2(cross, dot);
-
-        // don't use the data if a bitflip occurred
-        if(Math.abs(angle) < Math.PI/2) {
-
-            const discrim = angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
-
-            // integrate
-            const int_out = discrim + channel.fll_int_last;
-            channel.fll_int_last = int_out;                    
-
-            const loopfilter_out = gain_P*discrim + gain_I*int_out;
-
-            channel.carrier_freq -= loopfilter_out/(2*Math.PI); // need to flip sign to achieve negative feedback
-
-            channel.dom.carrier_freq_plotter.add_data(channel.carrier_freq);
-
-        }
+        samples_angle = Math.atan2(cross, dot);
 
     }
 
     channel.IQ_last = channel.IQ;
 
+    // FLL tracking: skip if a bit transition occurred
+    if(samples_angle != null && Math.abs(samples_angle) < Math.PI/2) {
+
+        const discrim = samples_angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
+
+        const int_out = gain_I*discrim + channel.fll_int_last;
+        channel.fll_int_last = int_out;                    
+        const loopfilter_out = gain_P*discrim + int_out;
+
+        channel.carrier_freq = channel.acq_freq_shift - loopfilter_out/(2*Math.PI);
+
+    }
+
+    channel.dom.discrim_plotter.add_data(samples_angle);
+
+    // DLL tracking
+    /*
+    const dll_err = (channel.pow_late - channel.pow_early)/(channel.pow_late + channel.pow_early);
+    const int_out = dll_err + channel.dll_int_last;
+    const dll_loopfilter_out = 0.001*dll_err + 0.00001*int_out;
+    //channel.code_freq -= dll_loopfilter_out;
+
+    // jank: average dll error signal
+    if(!channel.tmp) {
+        channel.tmp = [];
+    }
+    channel.tmp.push(dll_err);
+    if(channel.tmp.length > 1) channel.tmp.shift();
+    channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/10);
+    */
+
     // --- plots stuff ---
+    channel.dom.carrier_freq_plotter.add_data(channel.carrier_freq);
+    channel.dom.code_freq_plotter.add_data(channel.code_freq);
     channel.dom.iq_plotter.add_data(...channel.IQ);
     channel.dom.iq_plotter_2d.add_data(channel.IQ);
-    channel.dom.discrim_plotter.add_data(channel.pow_late - channel.pow_early);
+    //channel.dom.discrim_plotter.add_data(channel.pow_late - channel.pow_early);
 
 };
 
@@ -154,8 +171,9 @@ const process_samples = ([I,Q]) => {
                 channel.IQ = [];
                 channel.IQ_last = null;
                   
-                // FLL loop state
+                // tracking loop variables
                 channel.fll_int_last = 0;
+                channel.dll_int_last = 0;
 
                 // tracking state
                 channel.carrier_phase = 0;
@@ -387,6 +405,13 @@ const init_displays = () => {
             time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD),
             unlock_zero: true
         });
+        channel.dom.code_freq_plotter = make_plotter({
+            canvas: div.querySelector(".code-freq-plot"), 
+            num_datapoints: 800,
+            series: [{color: "#0062ff", name: "Code frequency (Hz)"}],
+            time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD),
+            unlock_zero: true
+        });
 
         // IQ constellation plot
         channel.dom.iq_constellation_plot = div.querySelector(".iq-constellation");
@@ -552,6 +577,7 @@ const update_displays = () => {
             channel.dom.iq_plotter.plot();
             channel.dom.discrim_plotter.plot();
             channel.dom.carrier_freq_plotter.plot();
+            channel.dom.code_freq_plotter.plot();
             channel.dom.iq_plotter_2d.plot();
 
         } else {

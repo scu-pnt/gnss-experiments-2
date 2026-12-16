@@ -129,10 +129,10 @@ const make_plotter = ({canvas, num_datapoints, series, unlock_zero, time_step}) 
     const series_data = new Array(num_series);
     let plots_stale = false;
     for(let i = 0; i < num_series; i++) {
-        series_data[i] = new Array(num_datapoints).fill(0);
+        series_data[i] = [];
     }
 
-    const X_MARGIN_LEFT = 40;
+    const X_MARGIN_LEFT = 80;
     const X_MARGIN_RIGHT = 10;
     const Y_MARGIN_TOP = 25;
     const Y_MARGIN_BOTTOM = 20;
@@ -151,7 +151,9 @@ const make_plotter = ({canvas, num_datapoints, series, unlock_zero, time_step}) 
                     y = 0;
                 }
                 series_data[i].push(y);
-                series_data[i].shift();
+                if(series_data[i].length == num_datapoints) {
+                    series_data[i].shift();
+                }
             }
             plots_stale = true;
             total_points++;
