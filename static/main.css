@@ -39,6 +39,18 @@ body {
 
 }
 
+#channels-list table {
+    border-collapse: collapse;
+}
+
+#channels-list td {
+    padding: 0.1em 0;
+}
+
+tr:hover td {
+    font-weight: bold;
+}
+
 #channel-view {
 
     padding: 0.5em;

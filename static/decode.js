@@ -78,7 +78,7 @@ for(const prn in codes) {
     channels.push({
         prn_num: prn,                       
         state: CHANNEL_STATE.NOT_FOUND,
-        search_cooldown: prn == 17 ? 10 : 1e9
+        search_cooldown: prn == 17 || prn == 22 ? 10 : 1e9
     });
     i++;
 }
@@ -90,8 +90,8 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
-let gain_P = 0.01;
-let gain_I = 0.0003;
+const fll_filter = {gain_P: 0.1, gain_I: 0.01};
+const dll_filter = {gain_P: 0.5, gain_I: 0.002};
 
 // handle new I/Q point for channel
 const on_iq_point = channel => {
@@ -114,38 +114,28 @@ const on_iq_point = channel => {
 
         const discrim = samples_angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
 
-        const int_out = gain_I*discrim + channel.fll_int_last;
+        const int_out = fll_filter.gain_I*discrim + channel.fll_int_last;
         channel.fll_int_last = int_out;                    
-        const loopfilter_out = gain_P*discrim + int_out;
+        const loopfilter_out = fll_filter.gain_P*discrim + int_out;
 
         channel.carrier_freq = channel.acq_freq_shift - loopfilter_out/(2*Math.PI);
 
     }
 
-    channel.dom.discrim_plotter.add_data(samples_angle);
-
     // DLL tracking
-    /*
     const dll_err = (channel.pow_late - channel.pow_early)/(channel.pow_late + channel.pow_early);
-    const int_out = dll_err + channel.dll_int_last;
-    const dll_loopfilter_out = 0.001*dll_err + 0.00001*int_out;
-    //channel.code_freq -= dll_loopfilter_out;
 
-    // jank: average dll error signal
-    if(!channel.tmp) {
-        channel.tmp = [];
-    }
-    channel.tmp.push(dll_err);
-    if(channel.tmp.length > 1) channel.tmp.shift();
-    channel.dom.discrim_plotter.add_data(channel.tmp.reduce((a,c)=>a+c,0)/10);
-    */
+    const dll_int_out = dll_filter.gain_I*dll_err + channel.dll_int_last;
+    channel.dll_int_last = dll_int_out;
+    const dll_loopfilter_out = dll_filter.gain_P*dll_err + dll_int_out;
+    channel.code_freq = CHIP_RATE - dll_loopfilter_out;
 
     // --- plots stuff ---
     channel.dom.carrier_freq_plotter.add_data(channel.carrier_freq);
     channel.dom.code_freq_plotter.add_data(channel.code_freq);
     channel.dom.iq_plotter.add_data(...channel.IQ);
     channel.dom.iq_plotter_2d.add_data(channel.IQ);
-    //channel.dom.discrim_plotter.add_data(channel.pow_late - channel.pow_early);
+    channel.dom.discrim_plotter.add_data(dll_err);
 
 };
 
