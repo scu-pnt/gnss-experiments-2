@@ -95,7 +95,8 @@ const dll_filter = {gain_P: 0.5, gain_I: 0.002};
 
 // handle new I/Q point for channel
 const on_iq_point = channel => {
-    
+
+    // compute angle between successive IQ points
     let samples_angle = null;
     if(channel.IQ_last) {         
 
@@ -109,16 +110,27 @@ const on_iq_point = channel => {
 
     channel.IQ_last = channel.IQ;
 
-    // FLL tracking: skip if a bit transition occurred
-    if(samples_angle != null && Math.abs(samples_angle) < Math.PI/2) {
+    // try PLL tracking
+    if(channel.use_pll) {
+        
+        /*
+        const angle = Math.atan(Q2/I2);
 
-        const discrim = samples_angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
+        const int_out = pll_filter.gain_P*angle + channel.pll_int_last;
+        channel.pll_int_last = int_out;
+
+        channel.carrier_freq = pll_filter.gain_P*angle + int_out;
+        */
+
+    } else if(samples_angle != null && Math.abs(samples_angle) < Math.PI/2) {
+
+        const discrim = -samples_angle / (NUM_INTEGRATIONS_TRACK * PRN_PERIOD / CHIP_RATE); // convert to a frequency
 
         const int_out = fll_filter.gain_I*discrim + channel.fll_int_last;
         channel.fll_int_last = int_out;                    
         const loopfilter_out = fll_filter.gain_P*discrim + int_out;
 
-        channel.carrier_freq = channel.acq_freq_shift - loopfilter_out/(2*Math.PI);
+        channel.carrier_freq = loopfilter_out;
 
     }
 
@@ -162,10 +174,10 @@ const process_samples = ([I,Q]) => {
                 channel.IQ_last = null;
                   
                 // tracking loop variables
-                channel.fll_int_last = 0;
+                channel.fll_int_last = channel.acq_freq_shift;
                 channel.dll_int_last = 0;
 
-                // tracking state
+                // carrier and code state
                 channel.carrier_phase = 0;
                 channel.carrier_freq = channel.acq_freq_shift;
                 channel.code_phase = channel.acq_code_delay;
