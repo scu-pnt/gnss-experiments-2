@@ -90,22 +90,21 @@ const log_event = str => {
     console.log(str); // TODO make this display somewhere on the webpage
 };
 
-const fll_filter = {gain_P: 0.1, gain_I: 0.01};
-const dll_filter = {gain_P: 0.5, gain_I: 0.002};
+const fll_filter = {gain_P: 0.02, gain_I: 0.0014};
+const dll_filter = {gain_P: 0.005, gain_I: 0.0000143};
+const pll_filter = {gain_P: 0.0084, gain_I: 0.00023};
 
 // handle new I/Q point for channel
 const on_iq_point = channel => {
 
     // compute angle between successive IQ points
+    const [I2, Q2] = channel.IQ;
     let samples_angle = null;
     if(channel.IQ_last) {         
-
-        let [I2, Q2] = channel.IQ;
-        let [I1, Q1] = channel.IQ_last;
+        const [I1, Q1] = channel.IQ_last;
         const cross = (I1*Q2 - I2*Q1);
         const dot = I1*I2 + Q1*Q2;
         samples_angle = Math.atan2(cross, dot);
-
     }
 
     channel.IQ_last = channel.IQ;
@@ -113,14 +112,10 @@ const on_iq_point = channel => {
     // try PLL tracking
     if(channel.use_pll) {
         
-        /*
-        const angle = Math.atan(Q2/I2);
-
-        const int_out = pll_filter.gain_P*angle + channel.pll_int_last;
+        const angle = -Math.atan(Q2/I2);
+        const int_out = pll_filter.gain_I*angle + channel.pll_int_last;
         channel.pll_int_last = int_out;
-
-        channel.carrier_freq = pll_filter.gain_P*angle + int_out;
-        */
+        //channel.carrier_freq = pll_filter.gain_P*angle + int_out;
 
     } else if(samples_angle != null && Math.abs(samples_angle) < Math.PI/2) {
 
@@ -128,26 +123,23 @@ const on_iq_point = channel => {
 
         const int_out = fll_filter.gain_I*discrim + channel.fll_int_last;
         channel.fll_int_last = int_out;                    
-        const loopfilter_out = fll_filter.gain_P*discrim + int_out;
-
-        channel.carrier_freq = loopfilter_out;
+        channel.carrier_freq = fll_filter.gain_P*discrim + int_out;
 
     }
 
     // DLL tracking
-    const dll_err = (channel.pow_late - channel.pow_early)/(channel.pow_late + channel.pow_early);
-
+    const dll_err = (channel.pow_early - channel.pow_late)/(channel.pow_late + channel.pow_early);
     const dll_int_out = dll_filter.gain_I*dll_err + channel.dll_int_last;
     channel.dll_int_last = dll_int_out;
-    const dll_loopfilter_out = dll_filter.gain_P*dll_err + dll_int_out;
-    channel.code_freq = CHIP_RATE - dll_loopfilter_out;
+    channel.code_freq = dll_filter.gain_P*dll_err + dll_int_out;
 
     // --- plots stuff ---
     channel.dom.carrier_freq_plotter.add_data(channel.carrier_freq);
     channel.dom.code_freq_plotter.add_data(channel.code_freq);
     channel.dom.iq_plotter.add_data(...channel.IQ);
     channel.dom.iq_plotter_2d.add_data(channel.IQ);
-    channel.dom.discrim_plotter.add_data(dll_err);
+    channel.dom.phase_plotter.add_data(-Math.atan(Q2/I2));
+    channel.dom.dll_err_plotter.add_data(dll_err);
 
 };
 
@@ -175,7 +167,7 @@ const process_samples = ([I,Q]) => {
                   
                 // tracking loop variables
                 channel.fll_int_last = channel.acq_freq_shift;
-                channel.dll_int_last = 0;
+                channel.dll_int_last = CHIP_RATE;
 
                 // carrier and code state
                 channel.carrier_phase = 0;
@@ -184,6 +176,23 @@ const process_samples = ([I,Q]) => {
                 channel.code_freq = CHIP_RATE;
 
                 channel.reset_tracking = false;
+
+            }
+
+            if(channel.launch_pll) {
+
+                if(!channel.carrier_freq_hist) {
+                    channel.carrier_freq_hist = [];
+                }
+
+                channel.carrier_freq_hist.push(channel.carrier_freq);
+                if(channel.carrier_freq_hist.length == 20) {
+                    channel.pll_int_last = channel.carrier_freq_hist.reduce((a,c) => a+c, 0) / channel.carrier_freq_hist.length;
+                    channel.carrier_freq_hist = [];
+                    channel.use_pll = true;
+                    channel.launch_pll = false;
+                    log_event(`launching PLL for channel ${channel.prn_num} with f = ${channel.pll_int_last} Hz`);
+                }
 
             }
 
@@ -394,10 +403,16 @@ const init_displays = () => {
             time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
         });
         channel.dom.iq_plotter_2d = make_IQ_plotter(div.querySelector(".iq-constellation"), 20); 
-        channel.dom.discrim_plotter = make_plotter({
-            canvas: div.querySelector(".discrim-plot"),
+        channel.dom.phase_plotter = make_plotter({
+            canvas: div.querySelector(".phase-angle-plot"),
             num_datapoints: 800,
-            series: [{color: "#0062ff", name: "Error signal"}],
+            series: [{color: "#0062ff", name: "Phase angle"}],
+            time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
+        });
+        channel.dom.dll_err_plotter = make_plotter({
+            canvas: div.querySelector(".dll-err-plot"),
+            num_datapoints: 800,
+            series: [{color: "#0062ff", name: "DLL error"}],
             time_step: 1/(CHIP_RATE*NUM_INTEGRATIONS_ACQ/PRN_PERIOD)
         });
         channel.dom.carrier_freq_plotter = make_plotter({
@@ -577,10 +592,11 @@ const update_displays = () => {
             channel.dom.tracking_doppler_freq.textContent = channel.carrier_freq.toFixed(1);
 
             channel.dom.iq_plotter.plot();
-            channel.dom.discrim_plotter.plot();
+            channel.dom.phase_plotter.plot();
             channel.dom.carrier_freq_plotter.plot();
             channel.dom.code_freq_plotter.plot();
             channel.dom.iq_plotter_2d.plot();
+            channel.dom.dll_err_plotter.plot();
 
         } else {
             channel.dom.tracking_stats.style.display = "none";

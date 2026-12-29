@@ -21,6 +21,12 @@ const calc_tick_size = (size_pixels, data_range, target) => {
 
 };
 
+const round_labels = (value, step) => {
+
+    
+
+};
+
 // draw basic plot outline
 const draw_plot_skeleton = (ctx, {x_margin_left, x_margin_right, y_margin_top, y_margin_bottom, x_min, x_max, y_min, y_max, x_tick_size, y_tick_size}) => {
     
